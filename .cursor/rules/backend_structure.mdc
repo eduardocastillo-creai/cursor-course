@@ -1,0 +1,569 @@
+---
+alwaysApply: true
+path: backend/src/**
+---
+
+# Backend Architecture Rules - Clean Architecture & DDD
+
+This file enforces **Clean Architecture**, **Domain-Driven Design (DDD)**, **SOLID principles**, **Dependency Injection**, and **Repository Pattern** standards for all backend code.
+
+## 📚 Architecture Overview
+
+This project follows a **modular Clean Architecture** approach where each module (products, users, orders) has its own complete structure:
+
+```
+backend/src/{module}/
+├── domain/                      # Core business logic (no dependencies)
+│   ├── interfaces/              # Repository interfaces (abstractions)
+│   │   └── repositories.py      # I{Entity}Repository interfaces
+│   ├── models/                  # Domain entities (not Pydantic DTOs)
+│   │   └── {entity}.py          # Rich domain models with business logic
+│   └── value_objects/           # Value objects (Price, Email, etc.)
+├── application/                 # Use cases (orchestration layer)
+│   ├── create_{entity}.py
+│   ├── get_{entity}.py
+│   ├── update_{entity}.py
+│   └── delete_{entity}.py
+├── infrastructure/              # External concerns (DB, API, etc.)
+│   ├── api/                     # FastAPI routes
+│   │   └── {module}.py
+│   └── db/
+│       └── repositories/        # Repository implementations
+│           └── {entity}_repository.py
+└── executions.py               # Dependency Injection container
+```
+
+## 🏗️ Clean Architecture Layers
+
+### 1. Domain Layer (Innermost - No Dependencies)
+**Location**: `{module}/domain/`
+
+**Rules**:
+- ✅ **NO** dependencies on FastAPI, SQLAlchemy, or any external libraries
+- ✅ **ONLY** Python standard library
+- ✅ Contains **pure business logic**
+- ✅ Defines **repository interfaces** (not implementations)
+- ✅ Contains **domain entities** with behavior, not just data
+- ✅ Uses **value objects** for primitive obsession (Price, Email, etc.)
+
+**Domain Entity Example**:
+```python
+# ✅ CORRECT: Rich domain model with business logic
+class Product:
+    def __init__(self, id: int, name: str, price: Price, stock: Stock):
+        self.id = id
+        self.name = name
+        self._price = price  # Value object
+        self._stock = stock  # Value object
+    
+    def apply_discount(self, percentage: float) -> None:
+        """Business logic in domain model"""
+        if percentage < 0 or percentage > 100:
+            raise ValueError("Discount must be between 0 and 100")
+        self._price = self._price.apply_discount(percentage)
+    
+    def reduce_stock(self, quantity: int) -> None:
+        """Business rule enforcement"""
+        if quantity > self._stock.available:
+            raise ValueError("Insufficient stock")
+        self._stock = self._stock.reduce(quantity)
+```
+
+**Repository Interface Example**:
+```python
+# ✅ CORRECT: Interface in domain layer
+from abc import ABC, abstractmethod
+from typing import List, Optional
+from .models.product import Product
+
+class IProductRepository(ABC):
+    @abstractmethod
+    async def create(self, product: Product) -> Product:
+        """Create a new product"""
+        pass
+    
+    @abstractmethod
+    async def get_by_id(self, product_id: int) -> Optional[Product]:
+        """Get product by ID"""
+        pass
+    
+    @abstractmethod
+    async def get_all(self, filters: dict) -> List[Product]:
+        """Get all products with filters"""
+        pass
+    
+    @abstractmethod
+    async def update(self, product: Product) -> Product:
+        """Update existing product"""
+        pass
+    
+    @abstractmethod
+    async def delete(self, product_id: int) -> bool:
+        """Delete product (soft delete)"""
+        pass
+```
+
+### 2. Application Layer (Use Cases)
+**Location**: `{module}/application/`
+
+**Rules**:
+- ✅ **ONLY** depends on Domain layer
+- ✅ Contains **use cases** (one per file)
+- ✅ Orchestrates domain entities and repositories
+- ✅ **NO** direct database access
+- ✅ **NO** HTTP/API concerns
+- ✅ Returns domain entities or DTOs
+
+**Use Case Example**:
+```python
+# ✅ CORRECT: Use case with dependency injection
+from typing import Optional
+from ...domain.interfaces.repositories import IProductRepository
+from ...domain.models.product import Product
+from ...domain.value_objects.price import Price
+from ...domain.value_objects.stock import Stock
+
+class CreateProduct:
+    def __init__(self, product_repository: IProductRepository):
+        self._product_repository = product_repository
+    
+    async def execute(
+        self, 
+        name: str, 
+        price: float, 
+        stock: int,
+        category: str,
+        description: str
+    ) -> Product:
+        """Execute create product use case"""
+        # Business logic validation
+        if not name or len(name.strip()) == 0:
+            raise ValueError("Product name is required")
+        
+        # Create value objects
+        price_vo = Price(price)
+        stock_vo = Stock(stock)
+        
+        # Create domain entity
+        product = Product(
+            id=None,  # Will be assigned by repository
+            name=name.strip(),
+            price=price_vo,
+            stock=stock_vo,
+            category=category,
+            description=description
+        )
+        
+        # Use repository (interface, not implementation)
+        return await self._product_repository.create(product)
+```
+
+### 3. Infrastructure Layer (External Concerns)
+**Location**: `{module}/infrastructure/`
+
+**Rules**:
+- ✅ Depends on **Domain** and **Application** layers
+- ✅ Contains **repository implementations** (SQLAlchemy, etc.)
+- ✅ Contains **API endpoints** (FastAPI routes)
+- ✅ Handles **data transformation** (Domain ↔ DB models)
+- ✅ Manages **database connections**
+
+**Repository Implementation Example**:
+```python
+# ✅ CORRECT: Repository implementation in infrastructure
+from typing import List, Optional
+from sqlalchemy.ext.asyncio import AsyncSession
+from ...domain.interfaces.repositories import IProductRepository
+from ...domain.models.product import Product
+from ...domain.value_objects.price import Price
+from ...domain.value_objects.stock import Stock
+
+class ProductRepository(IProductRepository):
+    def __init__(self, session: AsyncSession):
+        self._session = session
+    
+    async def create(self, product: Product) -> Product:
+        """Implement repository create method"""
+        # Convert domain entity to DB model
+        db_product = ProductModel(
+            name=product.name,
+            price=product._price.value,  # Extract value from VO
+            stock=product._stock.value,
+            category=product.category,
+            description=product.description,
+            is_active=True
+        )
+        
+        self._session.add(db_product)
+        await self._session.commit()
+        await self._session.refresh(db_product)
+        
+        # Convert back to domain entity
+        return self._to_domain_entity(db_product)
+    
+    def _to_domain_entity(self, db_product: ProductModel) -> Product:
+        """Convert DB model to domain entity"""
+        return Product(
+            id=db_product.id,
+            name=db_product.name,
+            price=Price(db_product.price),
+            stock=Stock(db_product.stock),
+            category=db_product.category,
+            description=db_product.description
+        )
+```
+
+**API Endpoint Example**:
+```python
+# ✅ CORRECT: API endpoint in infrastructure layer
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from ...application.create_product import CreateProduct
+from ...application.get_products import GetProducts
+from ...executions import get_create_product, get_get_products
+
+router = APIRouter(prefix="/products", tags=["Products"])
+
+class ProductCreateDTO(BaseModel):
+    """Request DTO - separate from domain model"""
+    name: str
+    price: float
+    stock: int
+    category: str
+    description: str
+
+@router.post("/", status_code=201)
+async def create_product(
+    data: ProductCreateDTO,
+    create_product_use_case: CreateProduct = Depends(get_create_product)
+):
+    """Create product endpoint"""
+    try:
+        product = await create_product_use_case.execute(
+            name=data.name,
+            price=data.price,
+            stock=data.stock,
+            category=data.category,
+            description=data.description
+        )
+        return {"id": product.id, "name": product.name}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+```
+
+## 🔄 Dependency Injection Pattern
+
+**Location**: `{module}/executions.py`
+
+**Rules**:
+- ✅ Create **DI container** with factory functions
+- ✅ Wire dependencies using FastAPI's `Depends()`
+- ✅ Initialize repositories with database sessions
+- ✅ Provide use cases with repositories injected
+
+**DI Container Example**:
+```python
+# ✅ CORRECT: Dependency Injection container
+from functools import lru_cache
+from sqlalchemy.ext.asyncio import AsyncSession
+from ...infrastructure.db.repositories.product_repository import ProductRepository
+from ...application.create_product import CreateProduct
+from ...application.get_products import GetProducts
+from ...shared.database import get_db_session
+
+# Repository factories
+def get_product_repository(session: AsyncSession = Depends(get_db_session)) -> ProductRepository:
+    return ProductRepository(session=session)
+
+# Use case factories
+def get_create_product(
+    repo: ProductRepository = Depends(get_product_repository)
+) -> CreateProduct:
+    return CreateProduct(product_repository=repo)
+
+def get_get_products(
+    repo: ProductRepository = Depends(get_product_repository)
+) -> GetProducts:
+    return GetProducts(product_repository=repo)
+```
+
+## 📦 Repository Pattern
+
+**Rules**:
+- ✅ **Interface** defined in `domain/interfaces/repositories.py`
+- ✅ **Implementation** in `infrastructure/db/repositories/`
+- ✅ Repository interface uses **domain entities**
+- ✅ Repository implementation handles **data transformation**
+- ✅ **NO** business logic in repository
+- ✅ **NO** direct SQL queries (use ORM or parameterized queries)
+
+**Anti-Pattern (SQL Injection)**:
+```python
+# ❌ WRONG: SQL injection vulnerability
+query = f"SELECT * FROM products WHERE name = '{name}'"
+cursor.execute(query)
+```
+
+**Correct Pattern**:
+```python
+# ✅ CORRECT: Use ORM or parameterized queries
+query = "SELECT * FROM products WHERE name = ?"
+cursor.execute(query, (name,))
+```
+
+## 🎯 SOLID Principles
+
+### Single Responsibility Principle (SRP)
+- ✅ Each class has **one reason to change**
+- ✅ Use cases handle **one operation** each
+- ✅ Repositories handle **data access** only
+- ✅ API endpoints handle **HTTP concerns** only
+
+### Open/Closed Principle (OCP)
+- ✅ Extend functionality through **interfaces**
+- ✅ Add new use cases without modifying existing ones
+- ✅ Add new repositories by implementing interfaces
+
+### Liskov Substitution Principle (LSP)
+- ✅ Repository implementations are **interchangeable**
+- ✅ All implementations follow the **same interface contract**
+
+### Interface Segregation Principle (ISP)
+- ✅ Interfaces are **small and focused**
+- ✅ Clients don't depend on methods they don't use
+
+### Dependency Inversion Principle (DIP)
+- ✅ High-level modules (use cases) depend on **abstractions** (interfaces)
+- ✅ Low-level modules (repositories) implement **abstractions**
+- ✅ Use **Dependency Injection** to provide implementations
+
+## 🏛️ Domain-Driven Design (DDD) Patterns
+
+### Entities
+- ✅ Entities have **identity** (id field)
+- ✅ Entities contain **business logic** and behavior
+- ✅ Entities are **mutable** (can change state)
+
+### Value Objects
+- ✅ Value objects are **immutable**
+- ✅ Value objects have **no identity** (equality by value)
+- ✅ Use for: Price, Email, Address, Stock, etc.
+
+**Value Object Example**:
+```python
+# ✅ CORRECT: Immutable value object
+from decimal import Decimal
+from typing import Optional
+
+class Price:
+    def __init__(self, value: float):
+        if value < 0:
+            raise ValueError("Price cannot be negative")
+        self._value = Decimal(str(value)).quantize(Decimal('0.01'))
+    
+    @property
+    def value(self) -> float:
+        return float(self._value)
+    
+    def apply_discount(self, percentage: float) -> 'Price':
+        """Return new Price instance (immutable)"""
+        if percentage < 0 or percentage > 100:
+            raise ValueError("Discount must be between 0 and 100")
+        discounted = self._value * (1 - Decimal(percentage) / 100)
+        return Price(float(discounted))
+    
+    def __eq__(self, other):
+        if not isinstance(other, Price):
+            return False
+        return self._value == other._value
+```
+
+### Aggregates
+- ✅ Entities that form a **consistency boundary**
+- ✅ Root entity manages aggregate
+- ✅ References to other aggregates use **IDs only**
+
+### Domain Services
+- ✅ Business logic that doesn't fit in a single entity
+- ✅ Stateless operations across multiple entities
+
+## 🚫 Anti-Patterns to Avoid
+
+### ❌ SQL Injection Vulnerabilities
+```python
+# ❌ WRONG: String concatenation
+query = f"SELECT * FROM products WHERE name = '{name}'"
+
+# ✅ CORRECT: Parameterized queries
+query = "SELECT * FROM products WHERE name = ?"
+cursor.execute(query, (name,))
+```
+
+### ❌ Business Logic in Controllers
+```python
+# ❌ WRONG: Business logic in API endpoint
+@router.post("/products")
+async def create_product(data: dict):
+    # ❌ Validation in controller
+    if data["price"] < 0:
+        raise HTTPException(400, "Price must be positive")
+    # ❌ Direct DB access
+    product = await db.execute("INSERT ...")
+```
+
+### ❌ Direct Database Access in Use Cases
+```python
+# ❌ WRONG: Direct DB access
+class CreateProduct:
+    async def execute(self, data: dict):
+        # ❌ Direct SQL
+        await db.execute("INSERT INTO products ...")
+```
+
+### ❌ Dependencies Between Modules
+```python
+# ❌ WRONG: Direct import between modules
+from src.orders.domain.models import Order
+from src.products.domain.models import Product
+
+# ✅ CORRECT: Use shared kernel or events
+```
+
+### ❌ Pydantic Models as Domain Entities
+```python
+# ❌ WRONG: Pydantic as domain model
+class Product(BaseModel):  # This is a DTO, not a domain entity
+    price: float  # Should use Price value object
+```
+
+## 🔄 Migration Guide: Legacy to Clean Architecture
+
+### Step 1: Identify Domain Entities
+1. Extract **core business concepts** from legacy code
+2. Identify **business rules** currently in controllers
+3. Create **domain models** with business logic
+
+### Step 2: Create Value Objects
+1. Replace **primitive types** with value objects (Price, Email, etc.)
+2. Move **validation logic** into value objects
+3. Make value objects **immutable**
+
+### Step 3: Define Repository Interfaces
+1. Identify **data access operations**
+2. Create **interface** in `domain/interfaces/repositories.py`
+3. Define methods using **domain entities**, not DTOs
+
+### Step 4: Create Use Cases
+1. Extract **business logic** from controllers
+2. Create **one use case per operation**
+3. Inject repository through constructor
+4. Return **domain entities** or DTOs
+
+### Step 5: Implement Repositories
+1. Create repository **implementation** in `infrastructure/db/repositories/`
+2. Use **ORM or parameterized queries** (no SQL injection)
+3. Transform between **domain entities** and **DB models**
+
+### Step 6: Create API Endpoints
+1. Create **Pydantic DTOs** for requests/responses
+2. Inject **use cases** via Dependency Injection
+3. Handle **HTTP concerns** only (status codes, error formatting)
+
+### Step 7: Setup Dependency Injection
+1. Create `executions.py` with factory functions
+2. Wire dependencies using FastAPI's `Depends()`
+3. Initialize with database sessions
+
+### Migration Checklist for Legacy `api.py`:
+- [ ] Extract domain entities from Pydantic models
+- [ ] Create value objects for primitives (Price, Stock, etc.)
+- [ ] Move business logic from controllers to domain entities/use cases
+- [ ] Create repository interface in `domain/interfaces/`
+- [ ] Implement repository in `infrastructure/db/repositories/`
+- [ ] Create use cases in `application/`
+- [ ] Replace direct DB access with repository calls
+- [ ] Fix SQL injection vulnerabilities (use parameterized queries)
+- [ ] Create DI container in `executions.py`
+- [ ] Refactor API endpoints to use use cases
+- [ ] Add proper error handling
+- [ ] Add transaction management
+
+## 📅 Phase Alignment (5-Day Course)
+
+### Day 1: Products Module Clean Architecture
+- ✅ Refactor `products/api.py` → Clean Architecture structure
+- ✅ Create domain layer (entities, value objects, interfaces)
+- ✅ Create application layer (use cases)
+- ✅ Create infrastructure layer (repositories, API endpoints)
+- ✅ Setup Dependency Injection
+
+### Day 2: Users Module + Frontend Integration
+- ✅ Create `users/` module following same structure
+- ✅ Implement JWT authentication in infrastructure
+- ✅ Create use cases: Register, Login, GetProfile
+
+### Day 3: Orders Module
+- ✅ Create `orders/` module with relationships
+- ✅ Handle Product-Order-User relationships
+- ✅ Implement transaction management
+
+### Day 4: Security & Authorization
+- ✅ Add authentication middleware
+- ✅ Implement protected endpoints
+- ✅ Add role-based access control
+
+### Day 5: Admin & Polish
+- ✅ Add admin endpoints to all modules
+- ✅ Implement bulk operations
+- ✅ Add dashboard statistics
+
+## ✅ Code Generation Guidelines for Cursor AI
+
+When generating new modules or features:
+
+1. **Always** create the 4-layer structure (domain, application, infrastructure, executions)
+2. **Always** start with domain layer (entities, value objects, interfaces)
+3. **Always** use Dependency Injection (no direct instantiation)
+4. **Always** separate concerns (no business logic in controllers)
+5. **Always** use repository pattern (interface in domain, implementation in infrastructure)
+6. **Always** return domain entities from use cases
+7. **Always** use value objects for primitives (Price, Email, Stock, etc.)
+8. **Always** handle errors appropriately (domain exceptions vs HTTP exceptions)
+9. **Always** use parameterized queries (never string concatenation)
+10. **Always** follow SOLID principles
+
+## 📝 Testing Structure Recommendations
+
+```
+backend/src/{module}/
+├── domain/
+│   └── tests/
+│       ├── test_entities.py
+│       └── test_value_objects.py
+├── application/
+│   └── tests/
+│       └── test_use_cases.py
+└── infrastructure/
+    └── tests/
+        ├── test_repositories.py
+        └── test_api.py
+```
+
+## 🔐 Security Best Practices
+
+- ✅ **Never** use string concatenation for SQL queries
+- ✅ **Always** use parameterized queries or ORM
+- ✅ **Validate** all inputs at API boundary
+- ✅ **Sanitize** data before database operations
+- ✅ **Use** proper error messages (no sensitive info)
+- ✅ **Handle** authentication/authorization in middleware
+- ✅ **Use** transactions for multi-step operations
+- ✅ **Validate** business rules in domain layer
+
+## 📚 Additional Resources
+
+- Clean Architecture by Robert C. Martin
+- Domain-Driven Design by Eric Evans
+- SOLID Principles
+- Repository Pattern
+- Dependency Injection patterns

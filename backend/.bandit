@@ -1,0 +1,14 @@
+[bandit]
+# Bandit security scanner configuration
+
+exclude_dirs = tests,venv,__pycache__,htmlcov,.pytest_cache
+
+# Skips
+skips = B101  # Skip assert_used test (we use pytest)
+
+# Test configuration
+tests = B201,B301,B401,B501,B601  # Focus on security issues
+
+# Severity level
+severity = medium
+

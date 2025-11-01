@@ -1,32 +1,26 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { ConfigProvider } from 'antd'
+import { AuthProvider } from '@features/Auth'
+import { CartProvider } from '@features/Orders'
 import App from './App.tsx'
 import './index.css'
 
-// ❌ PROBLEMA: Ant Design theme muy básico sin customización empresarial
-// ❌ PROBLEMA: No configuración de locale/internacionalización
-// ❌ PROBLEMA: No error boundaries globales
 const theme = {
   token: {
     colorPrimary: '#1890ff',
     borderRadius: 6,
   },
-  // ❌ PROBLEMA: No configuración de components específicos
-  // ❌ PROBLEMA: No dark mode support
-  // ❌ PROBLEMA: No responsive breakpoints customizados
 }
 
-// ❌ PROBLEMA: No configuración de performance monitoring
-// ❌ PROBLEMA: No configuración de error reporting (Sentry, etc.)
-// ❌ PROBLEMA: No configuración de analytics
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ConfigProvider theme={theme}>
-      {/* ❌ PROBLEMA: No error boundary wrapper */}
-      {/* ❌ PROBLEMA: No loading provider global */}
-      {/* ❌ PROBLEMA: No notification provider global */}
-      <App />
+      <AuthProvider>
+        <CartProvider>
+          <App />
+        </CartProvider>
+      </AuthProvider>
     </ConfigProvider>
   </React.StrictMode>,
 )

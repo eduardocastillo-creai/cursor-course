@@ -1,48 +1,65 @@
-import React from 'react'
+import React, { Suspense, lazy } from 'react'
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom'
 import { Layout } from 'antd'
 import AppHeader from '@shared/components/Layout/Header'
-import HomePage from './pages/HomePage'
+import ErrorBoundary from '@shared/components/ErrorBoundary'
+import LoadingSpinner from '@shared/components/LoadingSpinner'
 
 const { Content, Footer } = Layout
 
-// ❌ PROBLEMA: No error boundaries para manejar crashes
-// ❌ PROBLEMA: No loading states globales
-// ❌ PROBLEMA: No configuración de rutas protegidas
-// ❌ PROBLEMA: No lazy loading de rutas
-// ❌ PROBLEMA: No configuración de SEO (meta tags, etc.)
+// Lazy load pages for code splitting
+const HomePage = lazy(() => import('./pages/HomePage'))
+const ProductsPage = lazy(() => import('@features/Products').then(module => ({ default: module.ProductsPage })))
+const ProductDetailPage = lazy(() => import('@features/Products').then(module => ({ default: module.ProductDetailPage })))
+const LoginPage = lazy(() => import('@features/Auth').then(module => ({ default: module.LoginPage })))
+const RegisterPage = lazy(() => import('@features/Auth').then(module => ({ default: module.RegisterPage })))
+const CartPage = lazy(() => import('@features/Orders').then(module => ({ default: module.CartPage })))
+const CheckoutPage = lazy(() => import('@features/Orders').then(module => ({ default: module.CheckoutPage })))
+const OrdersPage = lazy(() => import('@features/Orders').then(module => ({ default: module.OrdersPage })))
+
 const App: React.FC = () => {
   return (
     <Router>
-      {/* ❌ PROBLEMA: Layout muy básico sin responsiveness avanzada */}
-      <Layout style={{ minHeight: '100vh' }}>
-        <AppHeader />
-        
-        {/* ❌ PROBLEMA: Content padding hardcodeado sin responsiveness */}
-        <Content style={{ padding: '24px 50px' }}>
-          {/* ❌ PROBLEMA: No error boundary wrapper para rutas */}
-          {/* ❌ PROBLEMA: No loading fallback para suspense */}
-          <Routes>
-            <Route path="/" element={<HomePage />} />
-            {/* ❌ PROBLEMA: More routes will be added but no route protection */}
-            {/* TODO Day 2: /products, /products/:id */}
-            {/* TODO Day 3: /cart, /checkout, /orders */}
-            {/* TODO Day 4: /login, /register, /profile */}
-            {/* TODO Day 5: /admin/* (protected routes) */}
-            
-            {/* ❌ PROBLEMA: No 404 route */}
-            {/* ❌ PROBLEMA: No catch-all route */}
-          </Routes>
-        </Content>
-        
-        {/* ❌ PROBLEMA: Footer muy básico sin links útiles */}
-        <Footer style={{ textAlign: 'center', background: '#f0f2f5' }}>
-          E-commerce Evolution ©2024 - Learning Project
-          {/* ❌ PROBLEMA: No footer links (Privacy, Terms, etc.) */}
-          {/* ❌ PROBLEMA: No social media links */}
-          {/* ❌ PROBLEMA: No newsletter signup */}
-        </Footer>
-      </Layout>
+      <ErrorBoundary>
+        <Layout style={{ minHeight: '100vh' }}>
+          <AppHeader />
+          
+          <Content style={{ padding: '24px 50px' }}>
+            <Suspense fallback={<LoadingSpinner fullScreen tip="Loading page..." />}>
+              <ErrorBoundary>
+                <Routes>
+                  <Route path="/" element={<HomePage />} />
+                  {/* Products routes - Phase 4.2 */}
+                  <Route path="/products" element={<ProductsPage />} />
+                  <Route path="/products/:id" element={<ProductDetailPage />} />
+                  {/* Auth routes - Phase 4.3 */}
+                  <Route path="/login" element={<LoginPage />} />
+                  <Route path="/register" element={<RegisterPage />} />
+                  {/* Orders routes - Phase 4.4 */}
+                  <Route path="/cart" element={<CartPage />} />
+                  <Route path="/checkout" element={<CheckoutPage />} />
+                  <Route path="/orders" element={<OrdersPage />} />
+                  
+                  {/* 404 route */}
+                  <Route
+                    path="*"
+                    element={
+                      <div style={{ textAlign: 'center', padding: '4rem' }}>
+                        <h1>404 - Page Not Found</h1>
+                        <p>The page you're looking for doesn't exist.</p>
+                      </div>
+                    }
+                  />
+                </Routes>
+              </ErrorBoundary>
+            </Suspense>
+          </Content>
+          
+          <Footer style={{ textAlign: 'center', background: '#f0f2f5' }}>
+            E-commerce Evolution ©2024 - Learning Project
+          </Footer>
+        </Layout>
+      </ErrorBoundary>
     </Router>
   )
 }

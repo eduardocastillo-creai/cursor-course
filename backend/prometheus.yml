@@ -1,0 +1,14 @@
+# Prometheus Configuration Example
+# This is a reference configuration for monitoring the e-commerce API
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: 'ecommerce-api'
+    static_configs:
+      - targets: ['backend:8000']
+    metrics_path: '/metrics'
+    scrape_interval: 10s
+

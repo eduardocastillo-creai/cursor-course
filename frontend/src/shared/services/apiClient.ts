@@ -1,96 +1,160 @@
-import axios, { AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios'
-import { ApiError } from '@shared/types'
+import axios, { AxiosInstance, AxiosRequestConfig, AxiosResponse, AxiosError } from 'axios'
+import type { ApiError } from '@shared/types'
 
-// ❌ PROBLEMA: API Client muy básico sin features empresariales
-// ❌ PROBLEMA: No retry logic para failed requests
-// ❌ PROBLEMA: No request caching
-// ❌ PROBLEMA: No request deduplication
+interface TokenRefreshResponse {
+  accessToken: string
+  refreshToken?: string
+  expiresIn?: number
+}
+
 class ApiClient {
   private client: AxiosInstance
+  private refreshTokenPromise: Promise<string> | null = null
+  private readonly baseURL: string
 
-  // ❌ PROBLEMA: Constructor muy básico sin configuración avanzada
-  // ❌ PROBLEMA: BaseURL hardcodeada - should come from env
-  // ❌ PROBLEMA: No configuración de diferentes environments
-  constructor(baseURL: string = 'http://localhost:8000') {
+  constructor(baseURL: string = import.meta.env.VITE_API_URL || 'http://localhost:8000') {
+    this.baseURL = baseURL
     this.client = axios.create({
       baseURL,
       timeout: 10000,
       headers: {
         'Content-Type': 'application/json',
       },
-      // ❌ PROBLEMA: No configuración de:
-      // - withCredentials
-      // - maxRedirects
-      // - validateStatus
-      // - transformRequest/transformResponse
+      withCredentials: false,
+      validateStatus: (status) => status < 500, // Don't throw on 4xx
     })
 
     this.setupInterceptors()
   }
 
-  // ❌ PROBLEMA: Interceptors básicos sin features avanzadas
   private setupInterceptors(): void {
-    // ❌ PROBLEMA: Request interceptor muy simple
+    // Request interceptor - add token and request metadata
     this.client.interceptors.request.use(
       (config) => {
-        // ❌ PROBLEMA: Token management muy básico
-        // ❌ PROBLEMA: No token refresh logic
-        // ❌ PROBLEMA: No token expiry check
-        const token = localStorage.getItem('auth_token')
-        if (token) {
+        const token = this.getAuthToken()
+        if (token && this.isTokenValid(token)) {
           config.headers.Authorization = `Bearer ${token}`
         }
-        
-        // ❌ PROBLEMA: No request ID generation para tracing
-        // ❌ PROBLEMA: No request timing
-        // ❌ PROBLEMA: No request logging
-        
+
+        // Add request ID for tracing
+        config.headers['X-Request-ID'] = this.generateRequestId()
+
+        // Add timestamp for performance tracking
+        ;(config as any).metadata = { startTime: Date.now() }
+
         return config
       },
       (error) => {
-        // ❌ PROBLEMA: No error logging en request interceptor
+        console.error('Request interceptor error:', error)
         return Promise.reject(error)
       }
     )
 
-    // ❌ PROBLEMA: Response interceptor sin features avanzadas
+    // Response interceptor - handle errors and token refresh
     this.client.interceptors.response.use(
       (response: AxiosResponse) => {
-        // ❌ PROBLEMA: No response transformation
-        // ❌ PROBLEMA: No response caching
-        // ❌ PROBLEMA: No response validation
+        // Log response time if available
+        const metadata = (response.config as any).metadata
+        if (metadata?.startTime) {
+          const duration = Date.now() - metadata.startTime
+          if (duration > 1000) {
+            console.warn(`Slow API request: ${response.config.url} took ${duration}ms`)
+          }
+        }
+
         return response
       },
-      (error) => {
-        // ❌ PROBLEMA: Error handling muy básico
+      async (error: AxiosError) => {
+        const originalRequest = error.config as any
+
+        // Handle 401 - try token refresh
+        if (error.response?.status === 401 && !originalRequest._retry) {
+          originalRequest._retry = true
+
+          try {
+            const newToken = await this.refreshAccessToken()
+            if (newToken) {
+              this.setAuthToken(newToken)
+              originalRequest.headers.Authorization = `Bearer ${newToken}`
+              return this.client(originalRequest)
+            }
+          } catch (refreshError) {
+            // Refresh failed, clear tokens and redirect to login
+            this.removeAuthToken()
+            this.removeRefreshToken()
+            // Redirect will be handled by ProtectedRoute component
+            return Promise.reject(refreshError)
+          }
+        }
+
+        // Transform error for consistent handling
         const apiError: ApiError = {
-          message: error.response?.data?.detail || error.message || 'Unknown error',
+          message:
+            (error.response?.data as any)?.detail ||
+            (error.response?.data as any)?.message ||
+            error.message ||
+            'Unknown error',
           status: error.response?.status || 500,
-          details: error.response?.data
+          details: error.response?.data,
         }
 
-        // ❌ PROBLEMA: Error handling muy simple
-        if (apiError.status === 401) {
-          // ❌ PROBLEMA: Token cleanup muy básico
-          localStorage.removeItem('auth_token')
-          // ❌ PROBLEMA: Hard redirect - should use router
-          // window.location.href = '/login'
-          console.log('Unauthorized - token cleared')
+        // Handle specific error status codes
+        if (apiError.status === 403) {
+          apiError.message = 'You do not have permission to perform this action'
+        } else if (apiError.status === 404) {
+          apiError.message = 'Resource not found'
+        } else if (apiError.status === 429) {
+          apiError.message = 'Too many requests. Please try again later.'
+        } else if (apiError.status === 500) {
+          apiError.message = 'Server error. Please try again later.'
         }
 
-        // ❌ PROBLEMA: No retry logic para network errors
-        // ❌ PROBLEMA: No exponential backoff
-        // ❌ PROBLEMA: No error reporting to service (Sentry, etc.)
-        
         return Promise.reject(apiError)
       }
     )
   }
 
-  // ❌ PROBLEMA: Generic request methods sin features avanzadas
-  // ❌ PROBLEMA: No request cancellation support
-  // ❌ PROBLEMA: No upload progress tracking
-  // ❌ PROBLEMA: No download progress tracking
+  private async refreshAccessToken(): Promise<string> {
+    // Prevent multiple simultaneous refresh requests
+    if (this.refreshTokenPromise) {
+      return this.refreshTokenPromise
+    }
+
+    const refreshToken = this.getRefreshToken()
+    if (!refreshToken) {
+      throw new Error('No refresh token available')
+    }
+
+    this.refreshTokenPromise = this.client
+      .post<TokenRefreshResponse>('/api/v1/auth/refresh', {
+        refreshToken,
+      })
+      .then((response) => {
+        this.refreshTokenPromise = null
+        return response.data.accessToken
+      })
+      .catch((error) => {
+        this.refreshTokenPromise = null
+        throw error
+      })
+
+    return this.refreshTokenPromise
+  }
+
+  private isTokenValid(token: string): boolean {
+    try {
+      const payload = JSON.parse(atob(token.split('.')[1]))
+      const expiry = payload.exp * 1000
+      return expiry > Date.now()
+    } catch {
+      return false
+    }
+  }
+
+  private generateRequestId(): string {
+    return `${Date.now()}-${Math.random().toString(36).substring(7)}`
+  }
+
   async get<T>(url: string, config?: AxiosRequestConfig): Promise<T> {
     const response = await this.client.get<T>(url, config)
     return response.data
@@ -106,42 +170,40 @@ class ApiClient {
     return response.data
   }
 
+  async patch<T>(url: string, data?: any, config?: AxiosRequestConfig): Promise<T> {
+    const response = await this.client.patch<T>(url, data, config)
+    return response.data
+  }
+
   async delete<T>(url: string, config?: AxiosRequestConfig): Promise<T> {
     const response = await this.client.delete<T>(url, config)
     return response.data
   }
 
-  // ❌ PROBLEMA: Utility methods muy básicos
-  // ❌ PROBLEMA: No token refresh mechanism
-  // ❌ PROBLEMA: No secure token storage (should use httpOnly cookies)
   setAuthToken(token: string): void {
     localStorage.setItem('auth_token', token)
-    // ❌ PROBLEMA: No token expiry management
-    // ❌ PROBLEMA: No automatic header update
   }
 
   removeAuthToken(): void {
     localStorage.removeItem('auth_token')
-    // ❌ PROBLEMA: No cleanup de headers pendientes
   }
 
   getAuthToken(): string | null {
     return localStorage.getItem('auth_token')
   }
 
-  // ❌ PROBLEMA: No métodos para:
-  // - File uploads con progress
-  // - Request cancellation
-  // - Batch requests
-  // - Request caching
-  // - Request retry con exponential backoff
-  // - Network status detection
-  // - Request/response logging
-  // - Request metrics collection
+  setRefreshToken(token: string): void {
+    localStorage.setItem('refresh_token', token)
+  }
+
+  removeRefreshToken(): void {
+    localStorage.removeItem('refresh_token')
+  }
+
+  getRefreshToken(): string | null {
+    return localStorage.getItem('refresh_token')
+  }
 }
 
-// ❌ PROBLEMA: Singleton pattern sin lazy loading
-// ❌ PROBLEMA: No configuración per-environment
-// ❌ PROBLEMA: No múltiples instancias para diferentes APIs
 export const apiClient = new ApiClient()
 export default apiClient
